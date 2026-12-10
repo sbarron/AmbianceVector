@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+*.log
+*.avx
+*.sqlite*
+*.db
+.env
+.env.*
+.DS_Store
+Thumbs.db
+/bench/public/
+/bench/results/
+/docs/benchmarks.md
+/docs/public-benchmarks-*.md

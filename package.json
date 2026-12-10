@@ -1,0 +1,48 @@
+{
+  "name": "@jackjackstudios/ambiance-vector",
+  "version": "0.4.0-dev.1",
+  "private": true,
+  "description": "Portable 2-bit and 4-bit embedding storage and cosine search in TypeScript.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md",
+    "NOTICE.md",
+    "docs/format.md",
+    "CONTRIBUTING.md",
+    "examples/*.mjs"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "npm run kernel:check && tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "example": "npm run build && node examples/quickstart.mjs",
+    "bench": "npm run build && node bench/compare.mjs",
+    "prepack": "npm run build",
+    "check:package": "npm run build && node test/packed-consumer.mjs",
+    "check": "npm test && node examples/quickstart.mjs && node --experimental-sqlite examples/sqlite.mjs && npm run check:package",
+    "format": "prettier --write \"src/**/*.ts\" \"examples/**/*.mjs\" \"test/**/*.mjs\" bench/compare.mjs",
+    "format:check": "prettier --check \"src/**/*.ts\" \"examples/**/*.mjs\" \"test/**/*.mjs\" bench/compare.mjs",
+    "kernel:build": "node kernel/build.mjs",
+    "kernel:check": "node kernel/build.mjs --check"
+  },
+  "devDependencies": {
+    "prettier": "3.6.2",
+    "typescript": "5.9.3",
+    "wabt": "1.0.39"
+  }
+}
