@@ -172,17 +172,20 @@ const hits = index.search(query, {
 
 ## Verify locally
 
-From a source checkout with development dependencies installed, run the full
-test suite and the optional synthetic benchmark.
+Clone the repository and run the full test suite with Node.js 22.12 or later.
 
 ```sh
+git clone https://github.com/sbarron/AmbianceVector.git
+cd AmbianceVector
+npm ci --ignore-scripts
 npm run check
-npm run bench -- 512 10000 32
 ```
 
 The tests include SIMD and JavaScript parity, filtered search, snapshot
-compatibility, SQLite reopen, and offline package installation. The synthetic
-benchmark generates its own inputs and reports performance on your machine.
+compatibility, SQLite reopen, and offline package installation.
+
+Run `npm run bench -- 512 10000 32` for a synthetic benchmark that generates
+its own inputs and reports performance on your machine.
 
 ## Origins and license
 
