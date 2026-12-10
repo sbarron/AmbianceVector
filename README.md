@@ -5,7 +5,7 @@ compressed vector search library for Node.js and browsers. Build an index with
 your own embeddings, save it as a file, and search it offline. It has **zero
 runtime dependencies**.
 
-**MIT · TypeScript · Development preview**
+**MIT · TypeScript · Public preview**
 
 [Quickstart](#quickstart) · [Performance](#performance) · [Filtering and hybrid search](#filtering-and-hybrid-search) · [Storage options](#storage-options)
 
@@ -41,16 +41,13 @@ about the benchmark setup.
 
 ## Quickstart
 
-From a source checkout, run this with Node.js 22.12 or later.
+Install the package with Node.js 22.12 or later.
 
 ```sh
-npm ci
-npm run example
+npm install @jackjackstudios/ambiance-vector
 ```
 
-The example builds, saves, reopens, and searches an index. To use the library
-from another project during the preview, run `npm pack` and install the local
-tarball there.
+Build an index, save it, and search it after reopening.
 
 ```ts
 import { VectorIndex } from '@jackjackstudios/ambiance-vector';

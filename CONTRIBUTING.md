@@ -45,5 +45,5 @@ npm run check
 
 The source tree includes the MIT license, attribution, tests, and synthetic
 benchmark. The npm tarball includes the runtime, examples, license, and README
-documentation. Publishing the source and publishing to npm are separate
-steps. The development package uses `private: true`.
+documentation. Review the file list from `npm pack --json` before publishing
+the tarball to npm.
