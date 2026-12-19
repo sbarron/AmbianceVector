@@ -86,7 +86,7 @@ for (const format of ['fp32', 'int8']) {
   });
 }
 for (const rotation of ['dense', 'hadamard']) {
-  for (const bits of [4, 2]) {
+  for (const bits of [4, 3, 2]) {
     clearRotationCache();
     const start = performance.now();
     const index = new VectorIndex({ bits, dimensions, rotation, model: 'synthetic-v1' });

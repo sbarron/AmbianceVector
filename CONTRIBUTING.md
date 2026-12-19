@@ -18,7 +18,7 @@ quality alongside time. Include the Node version and hardware class.
 
 Edit `kernel/build.mjs`, then run `npm run kernel:build` to regenerate the
 embedded code. The build checks it against the pinned development compiler.
-Include parity tests for both bit widths, partial tiles, score ties and
+Include parity tests for all supported bit widths, partial tiles, score ties and
 mutation.
 
 Use `npm run bench -- 512 10000 32` from a source checkout for a local
@@ -29,8 +29,10 @@ performance comparison on generated vectors.
 1. Evaluate held-out public embeddings against other search libraries under a
    matched memory budget. Report recall, peak memory and latency distributions.
 2. Measure snapshot loading time and peak memory on larger collections. Avoid making the caller keep duplicate buffers.
-3. Evaluate a 3-bit codec and residual corrections behind new format tags.
-   Keep the dense, signed Hadamard and mixed references as controls.
+3. Compare adaptive bit allocation and residual corrections with the supported
+   2-, 3- and 4-bit codecs. Keep the dense, signed Hadamard and mixed rotations
+   as controls.
+
 ## Release validation
 
 Run the following from a clean checkout on Windows, Linux, and macOS.

@@ -1,19 +1,32 @@
-// Generate two SIMD loops from the same WAT template. wabt is only used at build time.
+// Generate the SIMD loops from a common WAT template. wabt is only used at build time.
 import wabt from 'wabt';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 function kernel(bits) {
-  const lanes = 8 / bits;
+  const columns = bits === 3 ? 3 : 1;
+  const lanes = (8 * columns) / bits;
   const mask = (1 << bits) - 1;
-  // One 16-byte load addresses the same packed coordinate group in 16 records.
-  // Zero LUT padding means unused codes in the final byte contribute nothing.
+  const names = Array.from({ length: columns }, (_, i) => '$col' + i);
+  const loads = names
+    .map((name, i) => `(local.set ${name} (v128.load offset=${16 * i} (local.get $src)))`)
+    .join('\n');
+  function field(col, shift, mask) {
+    return `(v128.and (i16x8.shr_u (local.get ${names[col]}) (i32.const ${shift}))
+      (i8x16.splat (i32.const ${mask})))`;
+  }
+  // Mask each byte independently before combining a field across two columns.
   const lookup = Array.from({ length: lanes }, (_, j) => {
-    const shift = 8 - (j + 1) * bits;
+    const col = (j * bits) >>> 3;
+    const shift = 8 - ((j * bits) % 8) - bits;
+    const index =
+      shift >= 0
+        ? field(col, shift, mask)
+        : `(v128.or (i16x8.shl ${field(col, 0, mask >>> -shift)} (i32.const ${-shift}))
+        ${field(col + 1, 8 + shift, (1 << -shift) - 1)})`;
     return `
       (local.set $values (i8x16.swizzle
         (v128.load offset=${16 * j} (local.get $table))
-        (v128.and (i16x8.shr_u (local.get $packed) (i32.const ${shift}))
-                  (i8x16.splat (i32.const ${mask})))))
+        ${index}))
       (local.set $lo (i16x8.add (local.get $lo) (i16x8.extend_low_i8x16_s (local.get $values))))
       (local.set $hi (i16x8.add (local.get $hi) (i16x8.extend_high_i8x16_s (local.get $values))))`;
   }).join('\n');
@@ -28,10 +41,10 @@ function kernel(bits) {
       }),
     )
     .join('\n');
-  return `(func (export "scan${bits}") (param $src i32) (param $dst i32) (param $blocks i32)
-    (local $table i32) (local $limit i32) (local $end i32)
-    (local $packed v128) (local $values v128) (local $lo v128) (local $hi v128)
-    (local.set $end (local.get $src))
+  return `(func (export "scan${bits}") (param $src i32) (param $dst i32) (param $blocks i32) (param $end i32)
+    (local $table i32) (local $limit i32)
+    ${names.map((name) => `(local ${name} v128)`).join(' ')}
+    (local $values v128) (local $lo v128) (local $hi v128)
     (loop $tile
       (local.set $table (i32.const 0))
       (memory.fill (local.get $dst) (i32.const 0) (i32.const 64))
@@ -42,9 +55,9 @@ function kernel(bits) {
         (local.set $lo (v128.const i32x4 0 0 0 0))
         (local.set $hi (v128.const i32x4 0 0 0 0))
         (loop $group
-          (local.set $packed (v128.load (local.get $src)))
+          ${loads}
           ${lookup}
-          (local.set $src (i32.add (local.get $src) (i32.const 16)))
+          (local.set $src (i32.add (local.get $src) (i32.const ${16 * columns})))
           (local.set $table (i32.add (local.get $table) (i32.const ${16 * lanes})))
           (br_if $group (i32.lt_u (local.get $table) (local.get $limit))))
         ${widen}
@@ -53,7 +66,7 @@ function kernel(bits) {
       (br_if $tile (local.tee $blocks (i32.sub (local.get $blocks) (i32.const 1))))))`;
 }
 
-const wat = `(module (import "env" "memory" (memory 1)) ${kernel(4)} ${kernel(2)})`;
+const wat = `(module (import "env" "memory" (memory 1)) ${kernel(4)} ${kernel(2)} ${kernel(3)})`;
 const compiler = await wabt();
 const module = compiler.parseWat('scan.wat', wat, { simd: true, bulk_memory: true });
 module.validate();

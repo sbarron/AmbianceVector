@@ -20,7 +20,7 @@ function dataset(n, d) {
 }
 
 for (const rotation of ['dense', 'hadamard'])
-  for (const bits of [2, 4]) {
+  for (const bits of [2, 3, 4]) {
     test(
       'bounded top-k matches full sort across limits, ties and insert orders: ' + rotation + bits,
       () => {

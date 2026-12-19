@@ -1,4 +1,6 @@
-export type TurboBits = 2 | 4;
+import { SharedScaleCalibration } from './calibration.js';
+
+export type TurboBits = 2 | 3 | 4;
 export type Rotation = 'dense' | 'hadamard' | 'mixed';
 export type Vector = readonly number[] | Float32Array | Float64Array;
 
@@ -7,6 +9,7 @@ export interface Profile {
   readonly bits: TurboBits;
   readonly rotationSeed: number;
   readonly rotation: Rotation;
+  readonly calibration?: SharedScaleCalibration;
 }
 
 export interface TurboQuantizedEmbedding extends Profile {
@@ -15,13 +18,14 @@ export interface TurboQuantizedEmbedding extends Profile {
 }
 
 export interface DistanceLookupTable extends Profile {
+  readonly bias?: number;
   readonly table: Float64Array;
   readonly numLevels: number;
 }
 
 export function assertProfile(p: Profile): void {
   const { dimensions: d, bits, rotationSeed, rotation } = p;
-  if (bits !== 2 && bits !== 4) throw new RangeError('Expected 2 or 4 bits');
+  if (bits !== 2 && bits !== 3 && bits !== 4) throw new RangeError('Expected 2, 3 or 4 bits');
   if (!Number.isInteger(rotationSeed) || rotationSeed < 0 || rotationSeed > 0xffffffff)
     throw new RangeError('Seed must be a uint32');
   if (rotation !== 'dense' && rotation !== 'hadamard' && rotation !== 'mixed')
@@ -30,6 +34,15 @@ export function assertProfile(p: Profile): void {
     throw new RangeError('Unsupported dimensions for this rotation');
   if (rotation === 'mixed' && d !== 384 && d !== 768 && d !== 1536)
     throw new RangeError('Mixed rotation requires 384, 768 or 1536 dimensions');
+  const cal = p.calibration;
+  if (
+    cal !== undefined &&
+    (!(cal instanceof SharedScaleCalibration) ||
+      cal.dimensions !== d ||
+      cal.rotation !== rotation ||
+      cal.rotationSeed !== rotationSeed)
+  )
+    throw new RangeError('Incompatible shared-scale calibration for this profile');
   if (rotation === 'hadamard' && (d & (d - 1)) !== 0)
     throw new RangeError('Hadamard dimensions must be a power of two');
 }
@@ -39,9 +52,10 @@ export function assertCompatible(a: Profile, b: Profile): void {
     a.dimensions !== b.dimensions ||
     a.bits !== b.bits ||
     a.rotationSeed !== b.rotationSeed ||
-    a.rotation !== b.rotation
+    a.rotation !== b.rotation ||
+    a.calibration?.fingerprint !== b.calibration?.fingerprint
   )
-    throw new RangeError('Incompatible vector dimensions, bits, rotation or seed');
+    throw new RangeError('Incompatible vector dimensions, bits, rotation, seed or calibration');
 }
 
 export function assertEmbedding(v: TurboQuantizedEmbedding): void {

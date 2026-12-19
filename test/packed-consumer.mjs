@@ -46,13 +46,16 @@ try {
   writeFileSync(
     join(tmp, 'consumer.ts'),
     [
-      "import {VectorIndex, fuseRankings, type SearchResult} from '@jackjackstudios/ambiance-vector';",
+      "import {VectorIndex, fitSharedScale, fuseRankings, type SearchResult} from '@jackjackstudios/ambiance-vector';",
       "const index = new VectorIndex({dimensions: 4, model: 'consumer'});",
       "index.add('first', new Float32Array([1, 0, 0, 0]));",
       "const loaded = VectorIndex.fromBytes(index.toBytes(), {expectedModel: 'consumer'});",
       "const result: SearchResult[] = loaded.search([1, 0, 0, 0], {allowedIds: new Set(['first'])});",
       "if (result[0]?.id !== 'first') throw new Error('Packed consumer failed');",
       "if (fuseRankings([result.map(hit => hit.id)])[0]?.id !== 'first') throw new Error('Fusion failed');",
+      'const calibration = fitSharedScale([[1, 0, 0, 0], [0, 1, 0, 0]], {dimensions: 4});',
+      "const compact = new VectorIndex({dimensions: 4, bits: 3, calibration}).add('x', [1, 0, 0, 0]);",
+      "if (VectorIndex.fromBytes(compact.toBytes()).search([1, 0, 0, 0])[0]?.id !== 'x') throw new Error('3-bit calibrated round trip failed');",
     ].join('\n'),
   );
   run(

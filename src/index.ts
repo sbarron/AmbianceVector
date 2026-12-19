@@ -2,6 +2,8 @@ import { buildDistanceLookupTable, turboQuantize } from './codec.js';
 import { deserializeTurboEmbedding, serializeTurboEmbedding } from './binary.js';
 import { assertId, decodeSnapshot, encodeSnapshot, type SnapshotOptions } from './snapshot.js';
 import { PackedRows, type Backend } from './packed.js';
+import type { SharedScaleCalibration } from './calibration.js';
+export type { SharedScaleCalibration } from './calibration.js';
 export type { SnapshotOptions } from './snapshot.js';
 export type { Backend } from './packed.js';
 import { compare } from './top-k.js';
@@ -29,6 +31,7 @@ export {
 export {
   buildDistanceLookupTable,
   calculateTurboQuantizationError,
+  fitSharedScale,
   turboApproxDotProduct,
   turboCosineSimilarity,
   turboDequantize,
@@ -43,6 +46,8 @@ export interface IndexOptions {
   /** Auto can use SIMD or direct scoring, depending on support and the filter. */
   backend?: Backend;
   rotation?: Rotation;
+  /** Fit with fitSharedScale on a representative sample before adding documents. */
+  calibration?: SharedScaleCalibration;
   /** Include the encoder, revision and normalization recipe when exchanging indexes. */
   model?: string;
 }
@@ -68,12 +73,19 @@ export class VectorIndex {
   constructor({
     dimensions,
     bits = 4,
-    seed = 42,
-    rotation = 'dense',
+    calibration,
+    seed = calibration?.rotationSeed ?? 42,
+    rotation = calibration?.rotation ?? 'dense',
     model = '',
     backend = 'auto',
   }: IndexOptions) {
-    this.#profile = Object.freeze({ dimensions, bits, rotationSeed: seed, rotation });
+    this.#profile = Object.freeze({
+      dimensions,
+      bits,
+      rotationSeed: seed,
+      rotation,
+      ...(calibration === undefined ? {} : { calibration }),
+    });
     assertProfile(this.#profile);
     if (model !== '') assertId(model);
     this.#model = model;
@@ -114,7 +126,7 @@ export class VectorIndex {
     assertId(id);
     const p = this.#profile;
     if (vector.length !== p.dimensions) throw new RangeError('Wrong vector dimensions');
-    this.#rows.set(id, turboQuantize(vector, p.bits, p.rotationSeed, p.rotation));
+    this.#rows.set(id, turboQuantize(vector, p.bits, p.rotationSeed, p.rotation, p.calibration));
     return this;
   }
 
@@ -122,7 +134,7 @@ export class VectorIndex {
   addEncoded(id: string, bytes: Uint8Array): this {
     this.#assertMutable();
     assertId(id);
-    const v = deserializeTurboEmbedding(bytes);
+    const v = deserializeTurboEmbedding(bytes, this.#profile.calibration);
     assertCompatible(this.#profile, v);
     this.#rows.set(id, v);
     return this;
@@ -159,7 +171,7 @@ export class VectorIndex {
       normOf(query, p.dimensions);
       return [];
     }
-    const lut = buildDistanceLookupTable(query, p.bits, p.rotationSeed, p.rotation);
+    const lut = buildDistanceLookupTable(query, p.bits, p.rotationSeed, p.rotation, p.calibration);
     const first = this.#rows.top(lut, rerank?.candidates ?? limit, allowedIds);
     if (!rerank) return first;
 

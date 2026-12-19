@@ -1,7 +1,7 @@
 {
   "name": "@jackjackstudios/ambiance-vector",
-  "version": "0.4.0",
-  "description": "Portable 2-bit and 4-bit embedding storage and cosine search in TypeScript.",
+  "version": "0.5.0",
+  "description": "Portable 2-, 3- and 4-bit embedding storage and cosine search in TypeScript.",
   "type": "module",
   "license": "MIT",
   "publishConfig": {

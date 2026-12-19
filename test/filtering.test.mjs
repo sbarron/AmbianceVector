@@ -29,7 +29,7 @@ for (const [dimensions, rotation] of [
   [128, 'hadamard'],
   [1536, 'mixed'],
 ]) {
-  for (const bits of [2, 4]) {
+  for (const bits of [2, 3, 4]) {
     test(`filtered search matches exhaustive scoring at ${dimensions}d and ${bits} bits`, () => {
       const simd = new VectorIndex({ dimensions, rotation, bits, backend: 'simd' });
       for (let i = 0; i < 71; i++) simd.add('id-' + i, make(dimensions, i % 17));

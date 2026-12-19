@@ -7,6 +7,7 @@ import type {
   Vector,
 } from './types.js';
 import { rotate } from './rotation.js';
+import { SharedScaleCalibration } from './calibration.js';
 
 // Lloyd-Max codebooks for N(0,1)
 // ─────────────────────────────────────────────────
@@ -23,6 +24,19 @@ const LLOYD_MAX_2BIT = {
   numLevels: 4,
 };
 
+/** 3-bit (8 levels) Lloyd-Max for N(0,1) */
+const LLOYD_MAX_3BIT = {
+  boundaries: [
+    -1.74792749152829, -1.0499572798618, -0.50054973007873, 0, 0.50054973007873, 1.0499572798618,
+    1.74792749152829,
+  ],
+  centroids: [
+    -2.15194570454424, -1.34390927851235, -0.75600528121126, -0.24509417894619, 0.24509417894619,
+    0.75600528121126, 1.34390927851235, 2.15194570454424,
+  ],
+  numLevels: 8,
+};
+
 /** 4-bit (16 levels) Lloyd-Max for N(0,1) */
 const LLOYD_MAX_4BIT = {
   boundaries: [
@@ -36,8 +50,19 @@ const LLOYD_MAX_4BIT = {
   numLevels: 16,
 };
 
+const codebooks = { 2: LLOYD_MAX_2BIT, 3: LLOYD_MAX_3BIT, 4: LLOYD_MAX_4BIT };
+
 function getCodebook(bits: TurboBits) {
-  return bits === 2 ? LLOYD_MAX_2BIT : LLOYD_MAX_4BIT;
+  return codebooks[bits];
+}
+
+// Index a continuous MSB-first bit stream, including transposed 16-row tiles.
+export function readThreeBits(data: Uint8Array, i: number, offset = 0, stride = 1): number {
+  const bit = 3 * i;
+  const pos = offset + (bit >>> 3) * stride;
+  const shift = 5 - (bit & 7);
+  if (shift >= 0) return (data[pos] >>> shift) & 7;
+  return ((data[pos] << -shift) | (data[pos + stride] >>> (8 + shift))) & 7;
 }
 
 function quantizeScalar(value: number, boundaries: number[]): number {
@@ -58,10 +83,25 @@ function quantizeScalar(value: number, boundaries: number[]): number {
 /**
  * Pack quantization codes into a compact Uint8Array.
  * - 4-bit: 2 codes per byte (high nibble = even index, low nibble = odd index)
+ * - 3-bit: 8 codes per 3 bytes, with the first code in the top 3 bits
  * - 2-bit: 4 codes per byte (bits 6-7 = idx 0, bits 4-5 = idx 1, bits 2-3 = idx 2, bits 0-1 = idx 3)
  */
 function packCodes(codes: Uint8Array, bits: TurboBits): Uint8Array {
   const dim = codes.length;
+  if (bits === 3) {
+    const packed = new Uint8Array(Math.ceil((dim * 3) / 8));
+    for (let i = 0; i < dim; i++) {
+      const bit = i * 3,
+        pos = bit >>> 3,
+        shift = 5 - (bit & 7);
+      if (shift >= 0) packed[pos] |= codes[i] << shift;
+      else {
+        packed[pos] |= codes[i] >>> -shift;
+        packed[pos + 1] |= codes[i] << (8 + shift);
+      }
+    }
+    return packed;
+  }
   if (bits === 4) {
     const packed = new Uint8Array(Math.ceil(dim / 2));
     for (let i = 0; i < dim; i += 2) {
@@ -89,7 +129,9 @@ function packCodes(codes: Uint8Array, bits: TurboBits): Uint8Array {
  */
 function unpackCodes(packed: Uint8Array, dimensions: number, bits: TurboBits): Uint8Array {
   const codes = new Uint8Array(dimensions);
-  if (bits === 4) {
+  if (bits === 3) {
+    for (let i = 0; i < dimensions; i++) codes[i] = readThreeBits(packed, i);
+  } else if (bits === 4) {
     for (let i = 0; i < dimensions; i += 2) {
       const byte = packed[i >> 1];
       codes[i] = (byte >> 4) & 0x0f;
@@ -116,15 +158,62 @@ function unitRotated(x: Vector, norm: number, seed: number, mode: Rotation) {
   return rotate(unit, seed, mode);
 }
 
+/** Fit once on representative document vectors and reuse across bit depths. */
+export function fitSharedScale(
+  samples: Iterable<Vector>,
+  {
+    dimensions,
+    seed = 42,
+    rotation = 'dense',
+  }: { dimensions: number; seed?: number; rotation?: Rotation },
+): SharedScaleCalibration {
+  assertProfile({ dimensions, bits: 2, rotation, rotationSeed: seed });
+  const mean = new Float64Array(dimensions);
+  const m2 = new Float64Array(dimensions);
+  const root = Math.sqrt(dimensions);
+  let count = 0;
+  for (const vector of samples) {
+    const norm = normOf(vector, dimensions);
+    if (norm === 0) continue;
+    const row = unitRotated(vector, norm, seed, rotation);
+    count++;
+    for (let i = 0; i < dimensions; i++) {
+      const x = row[i] * root;
+      const delta = x - mean[i];
+      mean[i] += delta / count;
+      m2[i] += delta * (x - mean[i]);
+    }
+  }
+  if (!count) throw new RangeError('Calibration needs a nonzero document vector');
+  let variance = 0;
+  for (const sum of m2) {
+    const std = Math.fround(Math.sqrt(Math.max(sum / count, 1e-16)));
+    variance += std * std;
+  }
+  return new SharedScaleCalibration(
+    rotation,
+    seed,
+    Float32Array.from(mean),
+    Math.sqrt(variance / dimensions),
+  );
+}
+
 /** Encode a single vector. Dense mode preserves AmbianceCLI's original encoding. */
 export function turboQuantize(
   x: Vector,
   bits: TurboBits = 4,
   rotationSeed = 42,
   rotation: Rotation = 'dense',
+  calibration?: SharedScaleCalibration,
 ): TurboQuantizedEmbedding {
   const dimensions = x.length;
-  const profile = { dimensions, bits, rotationSeed, rotation };
+  const profile = {
+    dimensions,
+    bits,
+    rotationSeed,
+    rotation,
+    ...(calibration === undefined ? {} : { calibration }),
+  };
   assertProfile(profile);
   const norm = normOf(x, dimensions);
   const codes = new Uint8Array(dimensions);
@@ -132,7 +221,13 @@ export function turboQuantize(
     const rotated = unitRotated(x, norm, rotationSeed, rotation);
     const boundaries = getCodebook(bits).boundaries;
     const scale = Math.sqrt(dimensions);
-    for (let i = 0; i < dimensions; i++) codes[i] = quantizeScalar(rotated[i] * scale, boundaries);
+    for (let i = 0; i < dimensions; i++) {
+      const x = rotated[i] * scale;
+      codes[i] = quantizeScalar(
+        calibration ? (x - calibration.meanAt(i)) / calibration.scale : x,
+        boundaries,
+      );
+    }
   }
   return { ...profile, data: packCodes(codes, bits), norm };
 }
@@ -144,7 +239,11 @@ export function turboDequantize(v: TurboQuantizedEmbedding): number[] {
   const codes = unpackCodes(data, dimensions, bits);
   const { centroids } = getCodebook(bits);
   const invScale = 1 / Math.sqrt(dimensions);
-  const rotated = Float64Array.from(codes, (code) => centroids[code] * invScale);
+  const cal = v.calibration;
+  const rotated = Float64Array.from(
+    codes,
+    (code, i) => (cal ? cal.meanAt(i) + cal.scale * centroids[code] : centroids[code]) * invScale,
+  );
   return Array.from(rotate(rotated, rotationSeed, rotation, true), (x) => x * norm);
 }
 
@@ -154,15 +253,32 @@ export function buildDistanceLookupTable(
   bits: TurboBits = 4,
   rotationSeed = 42,
   rotation: Rotation = 'dense',
+  calibration?: SharedScaleCalibration,
 ): DistanceLookupTable {
   const dimensions = query.length;
-  const profile = { dimensions, bits, rotationSeed, rotation };
+  const profile = {
+    dimensions,
+    bits,
+    rotationSeed,
+    rotation,
+    ...(calibration === undefined ? {} : { calibration }),
+  };
   assertProfile(profile);
   const rotated = unitRotated(query, normOf(query, dimensions), rotationSeed, rotation);
   const { numLevels, centroids } = getCodebook(bits);
   const table = new Float64Array(dimensions * numLevels);
   const scale = Math.sqrt(dimensions),
     invDim = 1 / dimensions;
+  if (calibration) {
+    let bias = 0;
+    for (let i = 0; i < dimensions; i++) {
+      const x = rotated[i] / scale;
+      bias += x * calibration.meanAt(i);
+      const scaled = x * calibration.scale;
+      for (let c = 0; c < numLevels; c++) table[i * numLevels + c] = scaled * centroids[c];
+    }
+    return { ...profile, table, numLevels, bias };
+  }
   for (let i = 0; i < dimensions; i++) {
     const coordinate = rotated[i] * scale;
     for (let code = 0; code < numLevels; code++)
@@ -181,7 +297,8 @@ export function turboApproxDotProduct(
   if (
     lut.numLevels !== 1 << v.bits ||
     !(lut.table instanceof Float64Array) ||
-    lut.table.length !== v.dimensions * lut.numLevels
+    lut.table.length !== v.dimensions * lut.numLevels ||
+    (v.calibration ? !Number.isFinite(lut.bias) : lut.bias !== undefined)
   )
     throw new RangeError('Invalid lookup table');
   return scoreValidated(lut, v);
@@ -194,7 +311,9 @@ export function scoreValidated(lut: DistanceLookupTable, v: TurboQuantizedEmbedd
   const { table, numLevels } = lut;
   let dotProduct = 0;
 
-  if (bits === 4) {
+  if (bits === 3) {
+    for (let i = 0; i < dimensions; i++) dotProduct += table[i * 8 + readThreeBits(data, i)];
+  } else if (bits === 4) {
     // 4-bit: 2 codes per byte
     for (let i = 0; i < dimensions; i += 2) {
       const byte = data[i >> 1];
@@ -216,7 +335,7 @@ export function scoreValidated(lut: DistanceLookupTable, v: TurboQuantizedEmbedd
     }
   }
 
-  return dotProduct;
+  return dotProduct + (lut.bias ?? 0);
 }
 
 /** Inverse length of the decoded direction. Rotation preserves length, so the
@@ -230,10 +349,13 @@ export function inverseLength(v: TurboQuantizedEmbedding): number {
     const code =
       bits === 4
         ? (data[i >>> 1] >>> (4 - ((i & 1) << 2))) & 15
-        : (data[i >>> 2] >>> (6 - ((i & 3) << 1))) & 3;
-    squared += c[code] * c[code];
+        : bits === 3
+          ? readThreeBits(data, i)
+          : (data[i >>> 2] >>> (6 - ((i & 3) << 1))) & 3;
+    const value = v.calibration ? v.calibration.meanAt(i) + v.calibration.scale * c[code] : c[code];
+    squared += value * value;
   }
-  return 1 / Math.sqrt(squared / dimensions);
+  return squared === 0 ? 0 : 1 / Math.sqrt(squared / dimensions);
 }
 
 export function cosineScore(dot: number, correction: number): number {
@@ -254,8 +376,9 @@ export function turboSearchSimilarities(
   bits: TurboBits = 4,
   rotationSeed = 42,
   rotation: Rotation = 'dense',
+  calibration?: SharedScaleCalibration,
 ): { index: number; similarity: number }[] {
-  const lut = buildDistanceLookupTable(query, bits, rotationSeed, rotation);
+  const lut = buildDistanceLookupTable(query, bits, rotationSeed, rotation, calibration);
   return stored
     .map((v, index) => ({ index, similarity: turboCosineSimilarity(lut, v) }))
     .sort((a, b) => b.similarity - a.similarity);

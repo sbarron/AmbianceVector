@@ -1,10 +1,11 @@
-import { cosineScore, inverseLength } from './codec.js';
+import { cosineScore, inverseLength, readThreeBits } from './codec.js';
 import { wasmBytes } from './kernel.js';
 import type { Profile, TurboQuantizedEmbedding, DistanceLookupTable } from './types.js';
 import { TopK } from './top-k.js';
 
 export type Backend = 'auto' | 'js' | 'simd';
-type Kernel = (src: number, dst: number, blocks: number) => void;
+type Kernel = (src: number, dst: number, blocks: number, tableEnd: number) => void;
+const PAIRED_SCAN_MIN_ROWS = 4096;
 let compiled: WebAssembly.Module | undefined;
 
 function createKernel(bits: number, backend: Backend) {
@@ -14,7 +15,11 @@ function createKernel(bits: number, backend: Backend) {
     compiled ??= new WebAssembly.Module(wasmBytes);
     const memory = new WebAssembly.Memory({ initial: 1 });
     const instance = new WebAssembly.Instance(compiled, { env: { memory } });
-    return { memory, scan: instance.exports['scan' + bits] as Kernel };
+    return {
+      memory,
+      scan: instance.exports['scan' + bits] as Kernel,
+      scanPairs: instance.exports.scan4 as Kernel,
+    };
   } catch (cause) {
     if (backend === 'simd') throw new Error('WebAssembly SIMD unavailable', { cause });
     return;
@@ -27,6 +32,7 @@ export class PackedRows {
   readonly #kernel;
   readonly #automatic: boolean;
   readonly #width: number;
+  readonly #tileWidth: number;
   readonly #start: number;
   readonly #p: Profile;
   #codes: Uint8Array = new Uint8Array();
@@ -37,11 +43,15 @@ export class PackedRows {
   #ids: string[] = [];
   #slots = new Map<string, number>();
   #scans = 0;
+  #pairedScans = 0;
+  #pairs?: Float64Array;
 
   constructor(p: Profile, backend: Backend) {
     this.#p = p;
     this.#width = Math.ceil((p.dimensions * p.bits) / 8);
-    this.#start = this.#width * (8 / p.bits) * 16;
+    // scan3 consumes eight coordinates (three byte columns) per iteration.
+    this.#tileWidth = p.bits === 3 ? 3 * Math.ceil(p.dimensions / 8) : this.#width;
+    this.#start = ((this.#tileWidth * 8) / p.bits) * 16;
     this.#automatic = backend === 'auto';
     this.#kernel = createKernel(p.bits, backend);
   }
@@ -59,8 +69,11 @@ export class PackedRows {
       allocatedBytes:
         (this.#kernel?.memory.buffer.byteLength ?? this.#codes.byteLength) +
         this.#inverse.byteLength +
-        this.#norms.byteLength,
+        this.#norms.byteLength +
+        (this.#pairs?.byteLength ?? 0) +
+        (this.#p.calibration?.byteLength ?? 0),
       simdScans: this.#scans,
+      pairedSimdScans: this.#pairedScans,
     };
   }
   keys() {
@@ -73,7 +86,7 @@ export class PackedRows {
   reserve(count: number) {
     if (count <= this.#norms.length) return;
     const capacity = Math.ceil(count / 16) * 16;
-    const length = this.#width * capacity;
+    const length = this.#tileWidth * capacity;
     const end = this.#start + length + capacity * 4;
     if (end > 0xffffffff) throw new RangeError('Packed index exceeds 4 GiB');
     const norms = new Float64Array(capacity),
@@ -98,7 +111,7 @@ export class PackedRows {
   }
 
   #offset(slot: number) {
-    return (slot - (slot & 15)) * this.#width + (slot & 15);
+    return (slot - (slot & 15)) * this.#tileWidth + (slot & 15);
   }
   set(id: string, v: TurboQuantizedEmbedding) {
     let slot = this.#slots.get(id);
@@ -152,7 +165,9 @@ export class PackedRows {
     const src = this.#codes;
     let pos = this.#offset(slot),
       dot = 0;
-    if (bits === 4) {
+    if (bits === 3) {
+      for (let i = 0; i < dimensions; i++) dot += table[i * 8 + readThreeBits(src, i, pos, 16)];
+    } else if (bits === 4) {
       for (let i = 0; i < dimensions; i += 2, pos += 16) {
         const byte = src[pos];
         dot += table[i * 16 + (byte >>> 4)];
@@ -165,11 +180,29 @@ export class PackedRows {
           dot += table[(i + j) * 4 + ((byte >>> (6 - j * 2)) & 3)];
       }
     }
-    return cosineScore(dot, this.#inverse[slot]);
+    return cosineScore(dot + (lut.bias ?? 0), this.#inverse[slot]);
+  }
+
+  // The high and low nibbles of a packed byte each identify two adjacent codes.
+  #pairTable(lut: DistanceLookupTable) {
+    const pairs = (this.#pairs ??= new Float64Array(this.#width * 2 * 16));
+    for (let i = 0; i < lut.dimensions; i += 2) {
+      const next = i + 1 < lut.dimensions;
+      for (let a = 0; a < 4; a++) {
+        const left = lut.table[i * 4 + a];
+        for (let b = 0; b < 4; b++) {
+          pairs[i * 8 + a * 4 + b] = left + (next ? lut.table[(i + 1) * 4 + b] : 0);
+        }
+      }
+    }
+    return pairs;
   }
 
   #screen(lut: DistanceLookupTable) {
-    const { table, dimensions, numLevels } = lut;
+    const paired = lut.bits === 2 && this.size >= PAIRED_SCAN_MIN_ROWS;
+    const table = paired ? this.#pairTable(lut) : lut.table;
+    const numLevels = paired ? 16 : lut.numLevels;
+    const dimensions = table.length / numLevels;
     const packed = this.#quantized;
     let max = 0;
     for (let i = 0; i < table.length; i++) max = Math.max(max, Math.abs(table[i]));
@@ -187,11 +220,16 @@ export class PackedRows {
       }
       error += worst;
     }
-    this.#kernel!.scan(this.#start, this.#start + this.#codes.length, Math.ceil(this.size / 16));
+    const kernel = this.#kernel!;
+    const scan = paired ? kernel.scanPairs : kernel.scan;
+    const tableEnd = paired ? table.length : this.#start;
+    // A previous paired scan may have written into a short scalar table's padding.
+    if (dimensions * 16 < tableEnd) packed.fill(0, dimensions * 16, tableEnd);
+    scan(this.#start, this.#start + this.#codes.length, Math.ceil(this.size / 16), tableEnd);
     this.#scans++;
-    // Guard FP64 summation, rescaling and comparison roundoff. Each valid
-    // rotated unit query has sum of absolute contributions bounded by 2.733.
-    return { step, error: error + 16 * Number.EPSILON * dimensions };
+    if (paired) this.#pairedScans++;
+    // Allow for pair formation, FP64 summation, and the calibrated mean offset.
+    return { step, error: error + 64 * Number.EPSILON * lut.dimensions };
   }
 
   top(lut: DistanceLookupTable, limit: number, allowedIds?: ReadonlySet<string>) {
@@ -203,8 +241,9 @@ export class PackedRows {
     const useDirectLookup = this.#automatic && allowedIds && allowedIds.size <= n / 32;
     if (this.#kernel && !useDirectLookup) {
       const { step, error } = this.#screen(lut);
+      const bias = lut.bias ?? 0;
       for (let i = 0; i < n; i++) {
-        const upper = (this.#totals[i] * step + error) * this.#inverse[i];
+        const upper = (this.#totals[i] * step + error + bias) * this.#inverse[i];
         if (upper >= heap.threshold) {
           const id = this.#ids[i];
           // Ineligible rows must never raise the threshold used to skip candidates.

@@ -40,7 +40,7 @@ for (const d of [384, 768, 1536]) {
       assert.notDeepEqual(a, rotate(x.slice(), (seed ^ 1) >>> 0, 'mixed'));
     }
   });
-  for (const bits of [2, 4])
+  for (const bits of [2, 3, 4])
     test('mixed ' + d + 'd ' + bits + ' bits, wire format, scoring and SIMD', () => {
       const index = new VectorIndex({
         dimensions: d,

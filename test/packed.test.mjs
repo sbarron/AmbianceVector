@@ -49,7 +49,7 @@ test('real SIMD module and JS fallback, including blocked Wasm compilation', asy
   ]);
   assert.throws(() => new VectorIndex({ dimensions: 8, backend: 'invalid' }));
 });
-for (const bits of [2, 4]) {
+for (const bits of [2, 3, 4]) {
   for (const [d, rotation] of [
     [1, 'dense'],
     [7, 'dense'],

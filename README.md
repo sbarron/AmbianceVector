@@ -29,7 +29,8 @@ about the benchmark setup.
 
 - **Ship a smaller index.** A 384-dimensional record takes **208 bytes at 4 bits**,
   including its header. The raw float32 coordinates take **1,536 bytes**.
-  Choose 2 bits when footprint matters more than recall.
+  At the same dimension, uncalibrated records take 160 bytes at 3 bits or
+  112 bytes at 2 bits.
 - **Search locally.** Ship a prebuilt index with a desktop or browser app, load
   one from a static URL, or keep it beside documents and metadata in SQLite.
   WebAssembly SIMD searches the packed codes, with a JavaScript fallback.
@@ -67,6 +68,27 @@ Use the same embedding model and preprocessing for documents and queries. Put
 the model revision and preprocessing recipe in the model label. Keep source
 text and metadata in your application, keyed by the same IDs.
 
+### Optional shared-scale calibration
+
+Fit a profile on representative document embeddings before building the index.
+2-bit, 3-bit and 4-bit indexes can reuse the same fit. In our trials we sampled
+up to 2,048 documents. Validate recall on queries from your workload.
+
+```ts
+import { fitSharedScale, VectorIndex } from '@jackjackstudios/ambiance-vector';
+
+const calibration = fitSharedScale(sampleVectors, { dimensions: 384, rotation: 'mixed' });
+const index = new VectorIndex({ dimensions: 384, bits: 2, calibration, model: 'docs-v1' });
+for (const { id, embedding } of documents) index.add(id, embedding);
+const restored = VectorIndex.fromBytes(index.toBytes());
+const hits = restored.search(queryEmbedding);
+```
+
+The fit learns one mean per rotated coordinate and one scale for the whole
+index. Each snapshot stores those values once (1,540 bytes at 384 dimensions).
+Future inserts and queries use the same fit. To switch profiles, rebuild from
+the original embeddings. Omitting `calibration` selects the original codec.
+
 ## Filtering and hybrid search
 
 Pass the IDs that match your application's filter. Eligible results are ranked
@@ -98,10 +120,14 @@ measured 1.187 ms without a filter. Broad filters can add overhead.
 | Export a large snapshot with bounded buffering | `writeSnapshot(write)`, with a synchronous sink and chunks of at most 1 MiB |
 | Store embeddings alongside other records | `getEncoded()` and `addEncoded()`. The [SQLite example](examples/sqlite.mjs) stores BLOBs in SQLite and searches them in JavaScript. |
 
-Snapshot v2 stores the profile once and can omit consecutive decimal IDs that
-start at zero in insertion order. Earlier snapshots still load. To export
-snapshot v1 for older readers, use `toBytes({ format: 'avx1' })`. The API's
-format values identify files. [Binary format](docs/format.md)
+Uncalibrated indexes default to snapshot v2. Calibrated indexes use v3, which
+also saves the fit. An individual calibrated BLOB carries an 8-byte fingerprint.
+For SQLite storage, save an empty calibrated index snapshot once alongside the
+BLOBs, reopen it, and call `addEncoded()` for each row.
+
+Snapshots v2 and v3 can omit consecutive decimal IDs that start at zero in
+insertion order. Earlier snapshots still load. To export an uncalibrated index
+for v1 readers, use `toBytes({ format: 'avx1' })`. [Binary format](docs/format.md)
 
 ## When to use it
 
@@ -120,9 +146,10 @@ Browser search has been smoke-tested in Chrome.
 | Option | Default | Choices |
 | --- | --- | --- |
 | `dimensions` | required | 1–2,048 for dense, powers of two up to 32,768 for Hadamard, 384 / 768 / 1,536 for mixed |
-| `bits` | 4 | 4 for higher fidelity, 2 for smaller payloads |
+| `bits` | 4 | 2, 3 or 4 bits per coordinate. At 1,024 dimensions the codes occupy 256, 384 or 512 bytes respectively. |
 | `seed` | 42 | Unsigned 32-bit integer |
 | `rotation` | `'dense'` | Use `'hadamard'` for power-of-two widths or `'mixed'` for fast encoding at the three supported native widths |
+| `calibration` | omitted | A profile from `fitSharedScale()`. The index inherits its rotation and seed unless explicitly specified. |
 | `backend` | `'auto'` | `'simd'` requires WebAssembly SIMD, `'js'` forces the scalar path |
 | `model` | empty string | Embedding identity saved in the snapshot |
 
@@ -139,6 +166,8 @@ reconstructed vector's norm and stay in [−1, 1]. Vectors with norms below
 
 The SIMD backend uses a conservative score bound and recomputes potential
 winners with floating-point scoring. Results match the JavaScript path.
+For 2-bit scans of at least 4,096 rows it scores two coordinates per table lookup using the
+existing packed codes. `index.storageStats.pairedSimdScans` counts these scans.
 `index.backend` reports whether a SIMD kernel is available. Automatic mode can
 switch to direct ID lookups for small allowlists. For large browser indexes,
 run searches in a worker to keep the UI responsive.

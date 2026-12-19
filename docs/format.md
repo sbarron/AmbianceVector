@@ -7,12 +7,12 @@ transforms. Treat snapshots as data from a trusted source and verify the expecte
 model when loading them. CRC-32 detects accidental damage. It provides no
 authentication, confidentiality or protection against deliberate modification.
 
-## Single vector
+## Uncalibrated single vector
 
 | Offset | Type | Meaning |
 | --- | --- | --- |
 | 0 | uint8 | 0x54 for AmbianceCLI dense, 0x48 for signed Hadamard, 0x4D for mixed |
-| 1 | uint8 | 2 or 4 bits per coordinate |
+| 1 | uint8 | 2, 3 or 4 bits per coordinate |
 | 2 | uint16 | Number of dimensions d |
 | 4 | uint32 | Rotation seed |
 | 8 | float64 | Nonnegative finite original L2 norm |
@@ -21,6 +21,9 @@ authentication, confidentiality or protection against deliberate modification.
 Codes are stored most significant first. Unused low bits of the last byte are
 zero. The zero vector has norm zero and its score is always zero. Per-record
 model identity and checksums are the responsibility of the containing store.
+Three-bit codes span byte boundaries. For example, codes 0 through 7 in order
+encode as three bytes, hex `05 39 77`. Readers built for 2 and 4 bits reject
+records and snapshots that select the new width.
 
 The original dense rotation uses xoshiro128**, Box–Muller Gaussian samples and
 row-wise modified Gram–Schmidt. The signed Hadamard rotation uses the same
@@ -70,7 +73,7 @@ Decoders copy packed codes into index memory.
 
 ## Snapshot v2
 
-Snapshot v2 is the default starting in 0.4. The fixed header matches v1 except
+Snapshot v2 is the default for uncalibrated indexes starting in 0.4. The fixed header matches v1 except
 for the ASCII magic `AVX2` and bit 7 of byte 7. The lower seven bits still
 hold the rotation tag. A set bit 7 means the original IDs are exactly
 the consecutive decimal strings `"0"`, `"1"`, and so on, in insertion
@@ -91,11 +94,34 @@ receives owned chunks of at most 1 MiB in order. Write synchronously and
 propagate I/O errors. A failed sink can leave a partial file. When
 replacing a file, write to a temporary path and rename it on success.
 
-## In-memory layout and scoring in 0.2
+## Shared-scale profiles and snapshot v3
 
-Both snapshot formats load into the same representation. Loading transposes groups of 16 records
+`AVX3` uses the AVX2 header, ID convention, row layout and CRC. After the
+model label it stores `d` float32 coordinate means followed by a single
+positive float32 scale, all little endian. Its rows contain the original norm
+and packed codes. AVX1 and AVX2 encode uncalibrated profiles.
+
+Fit on nonzero documents. Rotate each unit direction and multiply by sqrt(d).
+Compute a population mean and population standard deviation for each coordinate.
+Round each deviation to float32 after flooring it at 1e-8. Store the coordinate
+means and the root mean square of the deviations as float32. To encode, subtract
+the mean and divide by the shared scale before applying the usual codebook.
+To decode a centroid, multiply by the shared scale and add the coordinate mean.
+Cosine scoring includes the mean's dot product with the query and normalizes
+by the reconstructed direction's length.
+
+In a standalone calibrated vector BLOB, byte 0 is the original rotation tag
+with bit 7 set. Bytes 1–15 retain the original layout. Bytes 16–23 store
+the little-endian 64-bit FNV-1a fingerprint of the exact AVX3 calibration
+bytes. Packed coordinates start at byte 24. Supply the fitted profile as
+the second argument to `deserializeTurboEmbedding()`, or use `addEncoded()`
+on an index with that fit. The fingerprint detects accidental profile mixups.
+
+## In-memory layout and scoring
+
+All snapshot formats load into the same representation. Loading transposes groups of 16 records
 into a contiguous code buffer and computes a correction for each nonzero row.
-If the selected codebook centroids are cᵢ, the decoded direction has length
+If the decoded coordinate values (after any calibration) are cᵢ, the decoded direction has length
 sqrt(Σ cᵢ² / d). Divide the raw unit-query dot estimate by that length and
 clamp to [−1, 1]. The stored original norm is separate and still used for
 reconstruction. Zero vectors score zero. The inverse length, slot positions
