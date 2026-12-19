@@ -1,7 +1,11 @@
 node_modules/
 dist/
 coverage/
+*.tsbuildinfo
+.ruff_cache/
+__pycache__/
 *.tgz
+/*.bundle
 *.log
 *.avx
 *.sqlite*
@@ -10,7 +14,14 @@ coverage/
 .env.*
 .DS_Store
 Thumbs.db
+
+# Local benchmark inputs, reports and planning notes
 /bench/public/
 /bench/results/
 /docs/benchmarks.md
 /docs/public-benchmarks-*.md
+/docs/search-roadmap-2026-12-16.md
+
+# Paper Explorer is a separate application with its own package and data.
+/demo/
+/Move-PaperExplorer.ps1

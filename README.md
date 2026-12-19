@@ -1,36 +1,17 @@
 # Ambiance Vector
 
-**Ship a searchable embedding index with your app.** Ambiance Vector is a
-compressed vector search library for Node.js and browsers. Build an index with
-your own embeddings, save it as a file, and search it offline. It has **zero
-runtime dependencies**.
+**Ship a searchable embedding index with your app.** Ambiance Vector compresses
+embeddings and runs cosine search in Node.js or a browser. Bring vectors from
+your own embedding model, save the index as a file and search it offline.
+The library has **zero runtime dependencies**. It accepts numeric vectors,
+so your app handles embedding text and queries.
 
 **MIT · TypeScript · Public preview**
 
-[Quickstart](#quickstart) · [Performance](#performance) · [Filtering and hybrid search](#filtering-and-hybrid-search) · [Storage options](#storage-options)
-
-## Performance
-
-One million embeddings per dataset, searched directly over 4-bit codes.
-
-| Public dataset | Dimensions | Warm median | Recall@10 |
-| --- | ---: | ---: | ---: |
-| Wikipedia MiniLM | 384 | **19.39 ms** | **95.31%** |
-| arXiv titles | 768 | 42.01 ms | 93.20% |
-| DBpedia OpenAI | 1,536 | 85.79 ms | 96.95% |
-
-These are warm single-query measurements from one test machine. Recall@10 is the
-share of the exact float32 top ten recovered from the compressed index.
-On 10,000 DBpedia vectors at 1,536 dimensions, mixed rotation also cut
-build time from **27.12 s to 0.81 s**. Contact the maintainers for details
-about the benchmark setup.
+[Quickstart](#quickstart) · [Choosing a bit depth](#choosing-a-bit-depth) · [Performance](#performance) · [Filtering and hybrid search](#filtering-and-hybrid-search) · [Storage options](#storage-options)
 
 ## Why use Ambiance Vector
 
-- **Ship a smaller index.** A 384-dimensional record takes **208 bytes at 4 bits**,
-  including its header. The raw float32 coordinates take **1,536 bytes**.
-  At the same dimension, uncalibrated records take 160 bytes at 3 bits or
-  112 bytes at 2 bits.
 - **Search locally.** Ship a prebuilt index with a desktop or browser app, load
   one from a static URL, or keep it beside documents and metadata in SQLite.
   WebAssembly SIMD searches the packed codes, with a JavaScript fallback.
@@ -68,11 +49,33 @@ Use the same embedding model and preprocessing for documents and queries. Put
 the model revision and preprocessing recipe in the model label. Keep source
 text and metadata in your application, keyed by the same IDs.
 
+## Choosing a bit depth
+
+Start with the **4-bit default**. At 384 dimensions, a standalone record uses
+208 bytes, about **86% less** than the 1,536 bytes of float32 coordinates.
+On one million Wikipedia MiniLM vectors, 4-bit search recovered **95.31%**
+of the exact top ten neighbors on average.
+
+| Bits | Bytes per 384-dimensional record | When to try it |
+| ---: | ---: | --- |
+| 4 | 208 | Start here when recall matters most. |
+| 3 | 160 | Try this if the 4-bit index is too large. |
+| 2 | 112 | Test this for the smallest records and fast broad scans. |
+
+Sizes include the 16-byte header of an uncalibrated `getEncoded()` record.
+Snapshots share header fields across rows. IDs, metadata and runtime memory
+are separate costs.
+
+**Version 0.5.0 adds** 3-bit records, faster 2-bit SIMD scans and
+[optional calibration](#optional-shared-scale-calibration) at all three bit
+depths. Existing snapshots still load. The 2-bit speedup requires no rebuild.
+
 ### Optional shared-scale calibration
 
 Fit a profile on representative document embeddings before building the index.
 2-bit, 3-bit and 4-bit indexes can reuse the same fit. In our trials we sampled
-up to 2,048 documents. Validate recall on queries from your workload.
+up to 2,048 documents. Calibration can raise or lower recall. Compare both
+settings on the same held-out queries and keep those queries out of the fit.
 
 ```ts
 import { fitSharedScale, VectorIndex } from '@jackjackstudios/ambiance-vector';
@@ -88,6 +91,42 @@ The fit learns one mean per rotated coordinate and one scale for the whole
 index. Each snapshot stores those values once (1,540 bytes at 384 dimensions).
 Future inserts and queries use the same fit. To switch profiles, rebuild from
 the original embeddings. Omitting `calibration` selects the original codec.
+
+## Performance
+
+### 2-bit search in 0.5.0
+
+On a shared one-million-row Wikipedia MiniLM index, 0.5.0 reduced median
+search time by **39%**. Both versions returned identical ordered IDs and scores
+for every query.
+
+| Version | Warm median | Warm p95 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| 0.4.0 | 17.36 ms | 20.85 ms | 83.05% |
+| 0.5.0 | 10.64 ms | 14.11 ms | 83.05% |
+
+This comparison used 384 dimensions, mixed rotation, seed 42, uncalibrated
+2-bit codes and WebAssembly SIMD on Windows x64 with Node 22.12.0 and a
+Ryzen 7 8700F. Each version ran 24 warmups and four interleaved passes over
+128 held-out queries. The new scan looks up two coordinates at a time when
+the index has at least 4,096 rows.
+
+### 4-bit search across datasets
+
+Each row covers one million embeddings searched directly over 4-bit codes.
+These earlier runs used different queries from the 2-bit comparison.
+
+| Public dataset | Dimensions | Warm median | Warm p95 | Recall@10 |
+| --- | ---: | ---: | ---: | ---: |
+| Wikipedia MiniLM | 384 | 19.39 ms | 25.53 ms | 95.31% |
+| arXiv titles | 768 | 42.01 ms | 54.35 ms | 93.20% |
+| DBpedia OpenAI | 1,536 | 85.79 ms | 94.52 ms | 96.95% |
+
+The 4-bit runs used mixed rotation, 16 warmups and three passes over 128
+queries per dataset on Windows x64 with Node 22.23.5 and a Ryzen 7 8700F.
+DBpedia queries excluded their own row. Both tables measure one query at a
+time, without embedding generation or reranking. Recall@10 is the share of
+the exact float32 cosine top ten recovered by the compressed index.
 
 ## Filtering and hybrid search
 
@@ -195,6 +234,7 @@ const hits = index.search(query, {
 | --- | --- |
 | Corrected cosine scoring | On 10,000 DBpedia vectors, 4-bit dense recall rose from 87.89% to 94.14% compared with the raw score. |
 | Packed memory and SIMD | The 4-bit dense median fell from 13.18 ms to 1.10 ms on 100,000 GloVe vectors across the 0.1 and 0.2 runs. This change includes the scoring update. |
+| Mixed rotation | On 10,000 DBpedia vectors at 1,536 dimensions, switching from dense to mixed rotation cut the first build from 27.12 s to 0.81 s. |
 | Compact, streamed snapshots | The million-vector snapshots saved 15.9 MB with sequential IDs. On 1,536-dimensional DBpedia, streamed snapshot v2 peaked at 954 MiB, compared with 1,644 MiB for buffered snapshot v1. |
 
 </details>
